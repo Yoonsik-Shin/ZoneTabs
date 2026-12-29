@@ -348,9 +348,13 @@ final class ZoneController {
     /// 바가 놓일 자리와, 가장자리를 따라 움직일 수 있는 범위(모두 왼쪽 위 원점 좌표계).
     /// 영역의 맨 앞 창이 화면에서 차지하는 범위 안쪽, 선택한 가장자리에 붙는다.
     /// 창이 화면 끝까지 닿아 있거나 밖으로 나가 있으면 Dock처럼 화면 가장자리에 붙는다.
-    private func barPlacement(for zone: Zone) -> (frame: CGRect, slideRange: ClosedRange<CGFloat>) {
-        let size = TabBarPanel.size(tabCount: zone.windows.count, horizontal: edge.isHorizontal)
+    private func barPlacement(for zone: Zone) -> (frame: CGRect, slideRange: ClosedRange<CGFloat>, lines: Int) {
         let margin: CGFloat = 4
+        // 바가 창(화면에 붙일 때는 화면)보다 길어지면 여러 줄로 접는다.
+        let host = anchor == .screen ? (visibleScreenRect(for: zone.rect) ?? zone.rect) : zone.rect
+        let limit = (edge.isHorizontal ? host.width : host.height) - margin * 2
+        let lines = TabBarPanel.linesNeeded(tabCount: zone.windows.count, horizontal: edge.isHorizontal, limit: limit)
+        let size = TabBarPanel.size(tabCount: zone.windows.count, horizontal: edge.isHorizontal, lines: lines)
         // 맨 앞 창을 기준으로 붙인다. 묶음 전체 범위를 쓰면 뒤에 깔린 큰 창 쪽에 바가 떠서
         // 지금 보고 있는 창과 떨어져 보인다.
         let area = zone.rect
@@ -368,7 +372,7 @@ final class ZoneController {
             case .top: origin = CGPoint(x: alongX, y: screen.minY + margin)
             case .bottom: origin = CGPoint(x: alongX, y: screen.maxY - size.height - margin)
             }
-            return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY)
+            return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, lines)
         }
         switch edge {
         case .right:
@@ -380,7 +384,7 @@ final class ZoneController {
         case .bottom:
             origin = CGPoint(x: alongX, y: max(area.maxY - size.height - margin, area.minY))
         }
-        return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY)
+        return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, lines)
     }
 
     private func tabItems(for windows: [TrackedWindow]) -> [TabBarState.Tab] {
@@ -536,7 +540,8 @@ final class ZoneController {
                 let slideMax = edge.isHorizontal ? range.upperBound : primaryHeight - range.lowerBound - slot.height
                 let pending = pendingID.flatMap { zone.contains($0) ? $0 : nil }
                 states.append(TabBarState(tabs: tabStates, activeID: front.id, pendingID: pending, frame: cocoaFrame,
-                                          horizontal: edge.isHorizontal, slideMin: slideMin, slideMax: slideMax))
+                                          horizontal: edge.isHorizontal, slideMin: slideMin, slideMax: slideMax,
+                                          lines: placement.lines))
             }
         }
 
