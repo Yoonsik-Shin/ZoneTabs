@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkeys = HotkeyTap()
     private let updater = Updater()
     private var updateItem: NSMenuItem!
+    private var lastUpdateCheck = Date.distantPast
     private var updateTimer: Timer?
     private var activity: NSObjectProtocol?
     private var statusItem: NSStatusItem!
@@ -162,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
+        // 메뉴에 적힌 새 버전이 오래된 정보가 되지 않게, 확인한 지 10분이 넘었으면 다시 확인한다.
+        if Date().timeIntervalSince(lastUpdateCheck) > 600 { checkForUpdateSilently() }
         if !AXIsProcessTrusted() {
             statusLineItem.title = "상태: 손쉬운 사용 권한 없음 — 동작하지 않는 중"
         } else if !controller.enabled {
@@ -487,20 +490,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 조용히 새 버전을 확인해 메뉴 항목만 바꿔 둔다(실행 직후와 하루 한 번).
     private func checkForUpdateSilently() {
+        lastUpdateCheck = Date()
         updater.check { [weak self] _ in self?.refreshUpdateItem() }
     }
 
     /// 메뉴에서 눌렀을 때. 결과를 항상 대화상자로 알려 준다.
     @objc private func updateClicked() {
-        if let release = updater.available {
-            offerInstall(release)
-            return
-        }
+        // 전에 확인해 둔 버전은 그 사이 더 새 버전이 나왔을 수 있으므로, 누를 때마다 다시 확인한다.
+        let known = updater.available
         updateItem.title = "업데이트 확인 중…"
+        lastUpdateCheck = Date()
         updater.check { [weak self] result in
             guard let self = self else { return }
             self.refreshUpdateItem()
             switch result {
+            case .failure where known != nil:
+                // 지금은 확인하지 못했어도 전에 확인한 새 버전이 있으면 그것을 설치할 수 있게 한다.
+                self.offerInstall(known!)
             case .success(let release?):
                 self.offerInstall(release)
             case .success(nil):
