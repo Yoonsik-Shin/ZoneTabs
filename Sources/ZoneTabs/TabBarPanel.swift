@@ -22,8 +22,8 @@ struct TabBarState: Equatable {
     var separators: [Int] = []
     /// 바 아래쪽에 적을 한 줄 설명(가로형에서만 쓴다). 예: 선택된 창의 이름.
     var caption: String?
-    /// 탭을 몇 줄(세로형이면 몇 열)로 나눠 놓을지. 바가 창보다 길어질 때 접어서 쓴다.
-    var lines: Int = 1
+    /// 바가 창보다 길어서 바에 올리지 못한 창들. 비어 있지 않으면 끝에 "+N" 버튼을 두고 눌렀을 때 목록으로 보여 준다.
+    var overflow: [Tab] = []
 }
 
 private enum Metrics {
@@ -156,25 +156,17 @@ final class TabBarPanel: NSPanel {
         set { Metrics.iconSize = newValue }
     }
 
-    /// 한 줄에 들어가는 탭 수.
-    static func perLine(tabCount: Int, lines: Int) -> Int {
-        max(1, Int((Double(tabCount) / Double(max(1, lines))).rounded(.up)))
-    }
-
-    /// 길이 limit 안에 들어가려면 몇 줄로 접어야 하는지. 최대 줄 수로도 안 들어가면 최대 줄 수를 돌려준다.
-    static func linesNeeded(tabCount: Int, horizontal: Bool, limit: CGFloat, maxLines: Int = 4) -> Int {
-        for lines in 1...maxLines {
-            let size = TabBarPanel.size(tabCount: tabCount, horizontal: horizontal, lines: lines)
-            if (horizontal ? size.width : size.height) <= limit { return lines }
-        }
-        return maxLines
+    /// 길이 limit 안에 탭을 몇 개까지 올릴 수 있는지. 다 들어가면 tabCount, 아니면 "+N" 버튼 자리를 뺀 개수(최소 1).
+    static func capacity(tabCount: Int, limit: CGFloat) -> Int {
+        let fixed = Metrics.gearLength + Metrics.padding * 2
+        let fits = Int(((limit - fixed) / (Metrics.cell + Metrics.gap)).rounded(.down))
+        return tabCount <= fits ? tabCount : max(1, fits - 1)
     }
 
     static func size(tabCount: Int, horizontal: Bool, separators: Int = 0, caption: Bool = false,
-                     lines: Int = 1) -> CGSize {
-        let lineCount = CGFloat(max(1, lines))
-        let count = CGFloat(lines > 1 ? perLine(tabCount: tabCount, lines: lines) : tabCount)
-        let short = Metrics.cell * lineCount + Metrics.gap * (lineCount - 1) + Metrics.padding * 2
+                     overflow: Bool = false) -> CGSize {
+        let count = CGFloat(tabCount + (overflow ? 1 : 0))
+        let short = Metrics.cell + Metrics.padding * 2
         let long = Metrics.cell * count + Metrics.gap * count + Metrics.gearLength + Metrics.padding * 2
             + (Metrics.separatorLength + Metrics.gap) * CGFloat(separators)
         if horizontal {
@@ -296,6 +288,28 @@ final class TabBarPanel: NSPanel {
         item.onDragEnded = { [weak self] in self?.dragEnded() }
     }
 
+    // MARK: - 넘친 창 목록
+
+    private func showOverflowMenu(_ tabs: [TabBarState.Tab], from view: NSView) {
+        let menu = NSMenu()
+        for tab in tabs {
+            let item = NSMenuItem(title: tab.label.isEmpty ? "(제목 없음)" : tab.label,
+                                  action: #selector(pickOverflow(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = Int(tab.id)
+            if let icon = NSRunningApplication(processIdentifier: tab.pid)?.icon?.copy() as? NSImage {
+                icon.size = NSSize(width: 18, height: 18)
+                item.image = icon
+            }
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
+    }
+
+    @objc private func pickOverflow(_ sender: NSMenuItem) {
+        onSelect?(CGWindowID(sender.tag))
+    }
+
     // MARK: - 그리기
 
     func apply(_ newState: TabBarState) {
@@ -315,16 +329,12 @@ final class TabBarPanel: NSPanel {
         // 가로형에서 설명 줄이 있으면 그만큼 위로 올려 배치하고, 바가 내용보다 넓으면 가운데로 모은다.
         let captionSpace = (newState.horizontal && newState.caption != nil) ? Metrics.captionHeight : 0
         let content = TabBarPanel.size(tabCount: newState.tabs.count, horizontal: newState.horizontal,
-                                       separators: newState.separators.count, lines: newState.lines)
-        let lines = max(1, newState.lines)
-        let perLine = TabBarPanel.perLine(tabCount: newState.tabs.count, lines: lines)
-        let across = (Metrics.cell + Metrics.gap) * CGFloat(lines - 1)
+                                       separators: newState.separators.count,
+                                       overflow: !newState.overflow.isEmpty)
         var x = newState.horizontal ? max(Metrics.padding, (newState.frame.width - content.width) / 2 + Metrics.padding)
                                     : Metrics.padding
-        // 여러 줄이면 가로형은 맨 윗줄부터, 세로형은 맨 왼쪽 열부터 채운다.
-        var y = newState.horizontal ? Metrics.padding + captionSpace + across
+        var y = newState.horizontal ? Metrics.padding + captionSpace
                                     : newState.frame.height - Metrics.padding - Metrics.cell
-        let startX = x, startY = y
         for (index, tab) in newState.tabs.enumerated() {
             let icon = NSRunningApplication(processIdentifier: tab.pid)?.icon
             let item = TabItemView(
@@ -340,16 +350,6 @@ final class TabBarPanel: NSPanel {
                 x += Metrics.cell + Metrics.gap
             } else {
                 y -= Metrics.cell + Metrics.gap
-            }
-            // 한 줄이 다 찼으면 다음 줄로 넘어간다.
-            if lines > 1, (index + 1) % perLine == 0, index + 1 < newState.tabs.count {
-                if newState.horizontal {
-                    x = startX
-                    y -= Metrics.cell + Metrics.gap
-                } else {
-                    y = startY
-                    x += Metrics.cell + Metrics.gap
-                }
             }
 
             // 묶음 사이의 구분선.
@@ -384,13 +384,38 @@ final class TabBarPanel: NSPanel {
             background.addSubview(label)
         }
 
+        // 바에 올리지 못한 창이 있으면 "+N" 버튼을 둔다. 누르면 그 창들의 목록이 나온다.
+        if !newState.overflow.isEmpty {
+            let hidden = newState.overflow
+            let more = TabItemView(frame: CGRect(x: x, y: y, width: Metrics.cell, height: Metrics.cell),
+                                   icon: nil, iconSize: Metrics.iconSize, tint: nil,
+                                   title: hidden.map { $0.label }.joined(separator: "\n"),
+                                   active: false)
+            let label = NSTextField(labelWithString: "+\(hidden.count)")
+            label.font = NSFont.systemFont(ofSize: max(10, round(Metrics.iconSize * 0.46)), weight: .semibold)
+            label.textColor = .white
+            label.alignment = .center
+            label.sizeToFit()
+            label.frame = CGRect(x: 0, y: (Metrics.cell - label.frame.height) / 2,
+                                 width: Metrics.cell, height: label.frame.height)
+            more.addSubview(label)
+            more.onClick = { [weak self, weak more] in
+                guard let self = self, let more = more else { return }
+                self.showOverflowMenu(hidden, from: more)
+            }
+            attachDrag(to: more)
+            background.addSubview(more)
+            if newState.horizontal {
+                x += Metrics.cell + Metrics.gap
+            } else {
+                y -= Metrics.cell + Metrics.gap
+            }
+        }
+
         // 맨 끝의 설정 버튼.
-        // 여러 줄일 때는 줄 전체 높이(폭)를 차지하게 해서 맨 끝에 둔다.
         let gearFrame = newState.horizontal
-            ? CGRect(x: startX + (Metrics.cell + Metrics.gap) * CGFloat(lines > 1 ? perLine : newState.tabs.count)
-                        + (Metrics.separatorLength + Metrics.gap) * CGFloat(newState.separators.count),
-                     y: Metrics.padding + captionSpace, width: Metrics.gearLength, height: Metrics.cell + across)
-            : CGRect(x: Metrics.padding, y: Metrics.padding, width: Metrics.cell + across, height: Metrics.gearLength)
+            ? CGRect(x: x, y: Metrics.padding + captionSpace, width: Metrics.gearLength, height: Metrics.cell)
+            : CGRect(x: Metrics.padding, y: Metrics.padding, width: Metrics.cell, height: Metrics.gearLength)
         let gearImage = NSImage(systemSymbolName: "gearshape.fill", accessibilityDescription: "설정")
         let gear = TabItemView(frame: gearFrame, icon: gearImage, iconSize: Metrics.gearIcon,
                                tint: NSColor.white.withAlphaComponent(0.75),

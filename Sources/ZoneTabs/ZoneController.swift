@@ -348,13 +348,14 @@ final class ZoneController {
     /// 바가 놓일 자리와, 가장자리를 따라 움직일 수 있는 범위(모두 왼쪽 위 원점 좌표계).
     /// 영역의 맨 앞 창이 화면에서 차지하는 범위 안쪽, 선택한 가장자리에 붙는다.
     /// 창이 화면 끝까지 닿아 있거나 밖으로 나가 있으면 Dock처럼 화면 가장자리에 붙는다.
-    private func barPlacement(for zone: Zone) -> (frame: CGRect, slideRange: ClosedRange<CGFloat>, lines: Int) {
+    private func barPlacement(for zone: Zone) -> (frame: CGRect, slideRange: ClosedRange<CGFloat>, shown: Int) {
         let margin: CGFloat = 4
-        // 바가 창(화면에 붙일 때는 화면)보다 길어지면 여러 줄로 접는다.
+        // 바가 창(화면에 붙일 때는 화면)보다 길어지면 들어가는 만큼만 올리고 나머지는 "+N"으로 묶는다.
         let host = anchor == .screen ? (visibleScreenRect(for: zone.rect) ?? zone.rect) : zone.rect
         let limit = (edge.isHorizontal ? host.width : host.height) - margin * 2
-        let lines = TabBarPanel.linesNeeded(tabCount: zone.windows.count, horizontal: edge.isHorizontal, limit: limit)
-        let size = TabBarPanel.size(tabCount: zone.windows.count, horizontal: edge.isHorizontal, lines: lines)
+        let shown = TabBarPanel.capacity(tabCount: zone.windows.count, limit: limit)
+        let size = TabBarPanel.size(tabCount: shown, horizontal: edge.isHorizontal,
+                                    overflow: shown < zone.windows.count)
         // 맨 앞 창을 기준으로 붙인다. 묶음 전체 범위를 쓰면 뒤에 깔린 큰 창 쪽에 바가 떠서
         // 지금 보고 있는 창과 떨어져 보인다.
         let area = zone.rect
@@ -372,7 +373,7 @@ final class ZoneController {
             case .top: origin = CGPoint(x: alongX, y: screen.minY + margin)
             case .bottom: origin = CGPoint(x: alongX, y: screen.maxY - size.height - margin)
             }
-            return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, lines)
+            return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, shown)
         }
         switch edge {
         case .right:
@@ -384,7 +385,7 @@ final class ZoneController {
         case .bottom:
             origin = CGPoint(x: alongX, y: max(area.maxY - size.height - margin, area.minY))
         }
-        return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, lines)
+        return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, shown)
     }
 
     private func tabItems(for windows: [TrackedWindow]) -> [TabBarState.Tab] {
@@ -531,7 +532,21 @@ final class ZoneController {
                 if covered { continue }
                 placed.append(slot)
 
-                let tabStates = tabItems(for: tabOrder(zone))
+                var tabStates = tabItems(for: tabOrder(zone))
+                var hiddenTabs: [TabBarState.Tab] = []
+                let shown = placement.shown
+                if shown < tabStates.count {
+                    // 지금 앞에 있는 창과 고르는 중인 창은 항상 바에 보이게, 보이는 칸의 맨 끝으로 당겨 온다.
+                    let keep: [CGWindowID] = [front.id, pendingID].compactMap { $0 }
+                    for id in keep {
+                        guard let index = tabStates.firstIndex(where: { $0.id == id }), index >= shown else { continue }
+                        let tab = tabStates.remove(at: index)
+                        let slot = (0..<shown).reversed().first { !keep.contains(tabStates[$0].id) } ?? shown - 1
+                        tabStates.insert(tab, at: slot)
+                    }
+                    hiddenTabs = Array(tabStates[shown...])
+                    tabStates = Array(tabStates[..<shown])
+                }
                 let cocoaFrame = CGRect(x: slot.minX, y: primaryHeight - slot.maxY,
                                         width: slot.width, height: slot.height)
                 // 움직일 수 있는 범위도 Cocoa 좌표로 바꾼다. 세로 방향은 위아래가 뒤집힌다.
@@ -541,7 +556,7 @@ final class ZoneController {
                 let pending = pendingID.flatMap { zone.contains($0) ? $0 : nil }
                 states.append(TabBarState(tabs: tabStates, activeID: front.id, pendingID: pending, frame: cocoaFrame,
                                           horizontal: edge.isHorizontal, slideMin: slideMin, slideMax: slideMax,
-                                          lines: placement.lines))
+                                          overflow: hiddenTabs))
             }
         }
 
