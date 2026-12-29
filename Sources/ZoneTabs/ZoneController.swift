@@ -96,6 +96,9 @@ final class ZoneController {
     /// 고르는 중인지가 바뀔 때(단축키 탭에 알려 주기 위한 것).
     var onSelectingChanged: ((Bool) -> Void)?
     /// 고르는 중인 창. 확정하면 이 창으로 전환된다.
+    /// 넘친 바를 스크롤한 위치(영역별, 맨 앞에 보이는 탭의 순번).
+    private var scrollOffsets: [CGWindowID: Int] = [:]
+
     private var pendingID: CGWindowID? {
         didSet { if (pendingID != nil) != (oldValue != nil) { onSelectingChanged?(pendingID != nil) } }
     }
@@ -388,6 +391,19 @@ final class ZoneController {
         return (CGRect(origin: origin, size: size), edge.isHorizontal ? rangeX : rangeY, shown)
     }
 
+    /// 스크롤 위치를 기억할 때 쓰는 영역의 이름표. 창 구성이 조금 바뀌어도 유지되도록 가장 오래된 창의 ID를 쓴다.
+    private func scrollKey(_ zone: Zone) -> CGWindowID {
+        zone.windows.map { $0.id }.min() ?? 0
+    }
+
+    private func scrollBar(containing id: CGWindowID, by step: Int) {
+        guard let zone = zones.first(where: { $0.contains(id) }) else { return }
+        let key = scrollKey(zone)
+        // 범위를 벗어난 값은 다음에 그릴 때 잘라 낸다.
+        scrollOffsets[key] = (scrollOffsets[key] ?? 0) + step
+        render()
+    }
+
     private func tabItems(for windows: [TrackedWindow]) -> [TabBarState.Tab] {
         var appCounts: [pid_t: Int] = [:]
         for window in windows { appCounts[window.pid, default: 0] += 1 }
@@ -535,7 +551,14 @@ final class ZoneController {
                 var tabStates = tabItems(for: tabOrder(zone))
                 var hiddenTabs: [TabBarState.Tab] = []
                 let shown = placement.shown
-                if shown < tabStates.count {
+                let key = scrollKey(zone)
+                if shown >= tabStates.count {
+                    scrollOffsets[key] = nil
+                } else {
+                    // 스크롤한 만큼 밀어서 보여 준다. 숨은 창의 순서는 그대로 두려고 목록을 돌려 놓는다.
+                    let offset = min(max(scrollOffsets[key] ?? 0, 0), tabStates.count - shown)
+                    scrollOffsets[key] = offset
+                    tabStates = Array(tabStates[offset...] + tabStates[..<offset])
                     // 지금 앞에 있는 창과 고르는 중인 창은 항상 바에 보이게, 보이는 칸의 맨 끝으로 당겨 온다.
                     let keep: [CGWindowID] = [front.id, pendingID].compactMap { $0 }
                     for id in keep {
@@ -565,6 +588,7 @@ final class ZoneController {
             panel.idleOpacity = idleOpacity
             panel.onSelect = { [weak self] id in self?.select(id) }
             panel.onSettings = { [weak self] view in self?.onSettings?(view) }
+            panel.onScroll = { [weak self] id, step in self?.scrollBar(containing: id, by: step) }
             panel.onSlide = { [weak self] position in
                 self?.slide = position
                 self?.onSlideChanged?(position)

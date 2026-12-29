@@ -116,6 +116,28 @@ final class TabItemView: NSView {
 /// 마우스가 올라왔는지 알려 주는 배경 뷰.
 final class HoverBackgroundView: NSVisualEffectView {
     var onHover: ((Bool) -> Void)?
+    /// 바 위에서 스크롤했을 때. +1이면 다음 칸, -1이면 이전 칸.
+    var onScroll: ((Int) -> Void)?
+    private var scrollRemainder: CGFloat = 0
+
+    override func scrollWheel(with event: NSEvent) {
+        // 세로·가로 중 더 크게 움직인 쪽을 쓴다(가로 바에서는 옆으로 쓸어 넘길 수 있게).
+        let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY
+                                                                             : event.scrollingDeltaX
+        guard delta != 0 else { return }
+        if event.hasPreciseScrollingDeltas {
+            // 트랙패드는 조금씩 여러 번 들어오므로 일정량이 쌓일 때마다 한 칸씩 넘긴다.
+            if event.phase == .began { scrollRemainder = 0 }
+            scrollRemainder += delta
+            let threshold: CGFloat = 24
+            while abs(scrollRemainder) >= threshold {
+                onScroll?(scrollRemainder > 0 ? -1 : 1)
+                scrollRemainder -= scrollRemainder > 0 ? threshold : -threshold
+            }
+        } else {
+            onScroll?(delta > 0 ? -1 : 1)
+        }
+    }
     private var hoverArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -140,6 +162,8 @@ final class TabBarPanel: NSPanel {
     var onSettings: ((NSView) -> Void)?
     /// 바를 끌어서 옮겼을 때. 인자는 가장자리를 따라 0(왼쪽/위)~1(오른쪽/아래) 사이의 위치.
     var onSlide: ((CGFloat) -> Void)?
+    /// 넘친 창이 있는 바 위에서 스크롤했을 때. 인자는 이 바에 있는 아무 창의 ID와 방향(+1/-1).
+    var onScroll: ((CGWindowID, Int) -> Void)?
     /// 마우스가 올라와 있지 않을 때의 불투명도(0~1).
     var idleOpacity: CGFloat = 0.35 { didSet { updateAlpha(animated: false) } }
 
@@ -194,6 +218,11 @@ final class TabBarPanel: NSPanel {
         background.onHover = { [weak self] inside in
             self?.hovering = inside
             self?.updateAlpha(animated: true)
+        }
+        background.onScroll = { [weak self] step in
+            guard let self = self, let state = self.current, !state.overflow.isEmpty,
+                  let id = state.tabs.first?.id else { return }
+            self.onScroll?(id, step)
         }
         contentView = background
         alphaValue = idleOpacity
